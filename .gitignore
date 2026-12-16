@@ -1,0 +1,19 @@
+node_modules/
+dist/
+*.log
+*.tgz
+.DS_Store
+Thumbs.db
+
+# Editor
+.idea/
+.vscode/
+*.swp
+
+# Local verification scratch.
+.probe-*
+.verify/
+
+# Local gateway credentials: the seeded E2E key never belongs in git.
+.env
+.env.*

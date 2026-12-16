@@ -1,0 +1,5 @@
+# dsh-ofm-lite bundle patch.
+- insert:
+    - id: ofm-lite
+      name: 'dsh-ofm-lite'
+      config: {}

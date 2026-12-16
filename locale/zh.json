@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "OFM Lite",
+    "description": "在 DeepSeek Harness 内复用账号渠道：渠道接入、模型分组、统一网关三页；对外只经一个端口与一个 Key 提供。"
+  }
+}
