@@ -105,7 +105,18 @@ export function canonicalModelKey(id) {
  * @returns {string} 归并键；没有可用名字时为空串
  */
 export function canonicalNameKey(name) {
-  const stripped = stripMultiplierSuffix(name).replace(/\s*\/\s*/gu, '-')
+  let cleaned = typeof name === 'string' ? name.trim() : ''
+  if (cleaned === '') return ''
+  // 展示名上的装饰有两层：价格/免费文案，以及 autoclaw 这类「消耗档」后缀。
+  // 交替剥到稳定（`GLM-5.3 · 高 · 限时半价` 先掉促销再掉档位）。
+  for (let guard = 0; guard < 4; guard += 1) {
+    const next = stripTierSuffix(stripMultiplierSuffix(cleaned))
+    if (next === cleaned) break
+    cleaned = next
+  }
+  // `·` 是渠道包拼展示名的分隔符，不是模型名的一部分。保留的变体 token
+  // （如 `Deepseek-V4.1-Flash · SG` 的 `SG`）也要并入归并键。
+  const stripped = cleaned.replace(/\s*[·\/]\s*/gu, '-')
   if (stripped === '') return ''
   return canonicalModelKey(stripped)
 }
@@ -144,14 +155,174 @@ export function mergedModelId(canonicalKey) {
  * @returns {string}
  */
 export function stripMultiplierSuffix(name) {
-  const text = typeof name === 'string' ? name.trim() : ''
+  let text = typeof name === 'string' ? name.trim() : ''
   if (text === '') return text
-  const rate = String.raw`x\s*\d+(?:\.\d+)?(?:\s*(?:→|->)\s*x\s*\d+(?:\.\d+)?)?`
-  const tail = new RegExp(`^(.*?)\\s*·\\s*(?:免费|${rate})\\s*$`, 'iu').exec(text)
-  if (tail !== null && String(tail[1]).trim() !== '') return String(tail[1]).trim()
+  // 两层装饰可能交替出现（`GLM-5.3 · 高 · 限时半价`），剥到稳定为止。
+  for (let guard = 0; guard < 4; guard += 1) {
+    const next = stripPriceDecorations(text)
+    if (next === text) break
+    text = next
+  }
+  return text
+}
+
+function stripPriceDecorations(text) {
+  const rate = RATE_TOKEN
   const bracket = new RegExp(`^(.*?)\\s*[（(]\\s*${rate}\\s*[)）]\\s*$`, 'iu').exec(text)
   if (bracket !== null && String(bracket[1]).trim() !== '') return String(bracket[1]).trim()
-  return text
+  // 档位标签（autoclaw 的 ` · 高`）是**计费**档位，不是模型名的一部分：
+  // 同一模型的低/中/高三个报价必须并成一条，否则选择器里三条同名条目。
+  const tier = stripTierSuffix(text)
+  if (tier !== text && tier !== '') return tier
+  const parts = text.split(/\s*·\s*/u)
+  if (parts.length <= 1) return text
+  const kept = parts.slice(1)
+    .map(segment => segment.split(/\s+/u).filter(token => token !== '' && !isPriceDecoration(token)).join(' '))
+    .filter(segment => segment !== '')
+  if (kept.length === 0) return parts[0].trim()
+  return [parts[0].trim(), ...kept].join(' · ')
+}
+
+/**
+ * 价格/免费/促销 token：可以出现在 `·` 分隔的展示名尾巴里。
+ *
+ * 与变体 token（`SG`、`Official`、`X`、`1`）刻意分开：前者纯展示，后者
+ * 参与「同名不同变体」的判别。`x0.00→免费 FREE` 的 `FREE` 是单独一个
+ * token，也要认。
+ */
+const RATE_TOKEN = String.raw`x\s*\d+(?:\.\d+)?(?:\s*(?:→|->)\s*(?:x\s*\d+(?:\.\d+)?|免费|free))?`
+const RATE_TOKEN_RE = new RegExp(`^${RATE_TOKEN}$`, 'iu')
+const PRICE_TOKEN_RE = /^(?:免费|free|限时半价|限时\s*\d+(?:\.\d+)?\s*折)$/iu
+function isPriceDecoration(token) {
+  return RATE_TOKEN_RE.test(token) || PRICE_TOKEN_RE.test(token)
+}
+
+/**
+ * 同名变体判别：id 比展示名多出来的后缀（`-official`、`-x`、`-1`）是
+ * **真实变体**，不能靠展示名把两条并成一条（用户 2026-12-17：「同一模型
+ * 名字可能有些变体没有覆盖到，导致变成一个了」）。
+ *
+ * 只在 id 键**以名字键开头**时才算变体：qoder 的 `gmodel` 这类内部代号
+ * 与名字毫无字面关系，仍按展示名归并；`DeepSeek-V4-Pro-Official`、
+ * `hy4-preview-x`、`kimi-k3-1` 这类 id 自带变体标记的才拆开。
+ */
+function variantOf(rawId, idKey, nameKey) {
+  const none = { token: '', text: '' }
+  if (idKey === '' || nameKey === '' || idKey === nameKey) return none
+  if (!idKey.startsWith(`${nameKey}-`)) return none
+  const token = idKey.slice(nameKey.length + 1)
+  if (token === '') return none
+  let text = ''
+  if (rawId.length > nameKey.length) {
+    const tail = rawId.slice(nameKey.length)
+    const normalized = tail.toLowerCase().replace(/[_\s]+/g, '-').replace(/^-+/, '')
+    if (normalized === token) text = tail
+  }
+  if (text === '') text = `-${token}`
+  return { token, text }
+}
+
+/**
+ * 从**展示名**里认出变体标记：渠道把自己的变体拼进名字时会用 ` · ` 隔开
+ * （`Deepseek-V4.1-Flash · SG`），而这段既不是价格也不是档位 —— 它对得上
+ * id 的后缀就说明是变体。
+ *
+ * @returns {{token: string, text: string}} `text` 带原来的分隔与大小写
+ */
+function variantOfDisplayName(rawId, rawName, idKey) {
+  const none = { token: '', text: '' }
+  if (idKey === '' || rawName === '') return none
+  const parts = String(rawName).split(/\s*·\s*/u)
+  if (parts.length < 2) return none
+  const tokens = parts.slice(1)
+    .flatMap(segment => segment.split(/\s+/u))
+    .filter(token => token !== '' && !isPriceDecoration(token) && !TIER_WORD.test(token))
+  for (const token of tokens) {
+    const normalized = token.toLowerCase()
+    if (!idKey.endsWith(`-${normalized}`)) continue
+    return { token: normalized, text: ` · ${token}` }
+  }
+  return none
+}
+
+/** 档位词本身（`高`/`低`/`中`/`极高`），认出来就不当变体。 */
+const TIER_WORD = /^(?:极低|低|中|高|极高|超高)$/u
+
+/**
+ * 组键 → 变体标记（`deepseek-v4-pro-official` 之于主线 `deepseek-v4-pro`
+ * 得到 `official`）。
+ *
+ * 组键是 `idKey[-variant]` 拼的，而 idKey 自己**可能就带**变体后缀，所以
+ * 不能只看 `key` 的尾巴，要看成员身上的标记：idKey 以 `-token` 结尾就算。
+ */
+function variantTokenOf(key, members) {
+  for (const member of members) {
+    const token = typeof member?.variantToken === 'string' ? member.variantToken : ''
+    if (token === '') continue
+    const idKey = canonicalModelKey(member.model)
+    if (idKey === '') continue
+    if (key === idKey || key === `${idKey}-${token}`) return token
+  }
+  return ''
+}
+
+/** 去掉组键里的变体后缀，得到同族主线的键（同名变体并行时用来指回主线）。 */
+function groupIdOf(key, token) {
+  if (key === '' || token === '') return key
+  const suffix = `-${token}`
+  if (key.endsWith(suffix)) {
+    const base = key.slice(0, -suffix.length)
+    // 只在剥完仍是「像模型名」的键时才剥：`deepseek-v4-pro` 后面还会有东西
+    // 或者干脆是空，都不是主线 —— 这时回退。
+    return base === '' ? key : base
+  }
+  return ''
+}
+
+/**
+ * 把变体后缀补进展示名。
+ *
+ * 三个来源按此优先：
+ * 1. 渠道自己拼在 name 里的那段（` · SG`、` · Official`、` · X`）——
+ *    与渠道管理页看到的一致；
+ * 2. id 后缀（`-official`、`-x`、`-sg`）；
+ * 3. `-1` 这种纯数字读作版本 → ` V1`。
+ *
+ * 名字里已带同一后缀时不动（避免 `Hy4 Preview X X`）。
+ */
+function variantName(name, members, key) {
+  const token = variantTokenOf(key, members)
+  if (token === '') return name
+  const lowered = name.toLowerCase()
+  // ① 渠道自己在 name 里拼过的写法，优先照抄（` · SG`、` · Official`）。
+  for (const member of members) {
+    const raw = typeof member?.name === 'string' ? member.name.trim() : ''
+    if (raw === '' || raw.toLowerCase() === lowered) continue
+    const stripped = stripTierSuffix(stripMultiplierSuffix(raw))
+    const lower = stripped.toLowerCase()
+    if (lower !== lowered && lower.startsWith(lowered) && /^[\s-]/u.test(stripped.slice(name.length))) {
+      const suffix = stripped.slice(name.length)
+      if (lowered.endsWith(suffix.toLowerCase().trim())) return name
+      return `${name}${suffix}`
+    }
+  }
+  // ② id 后缀本身（`DeepSeek-V4-Pro-Official`）—— 大小写照 id，`-` 不重复。
+  for (const member of members) {
+    const raw = typeof member?.model === 'string' ? member.model.trim() : ''
+    const match = new RegExp(`-${token}$`, 'iu').exec(raw)
+    if (match === null) continue
+    const written = match[0]
+    if (lowered.endsWith(written.toLowerCase())) return name
+    // 名字里已经用别的方式写过这个标记（` · SG`、` Official`）就不重复。
+    if (new RegExp(`[\\s·-]${token}$`, 'iu').test(lowered)) return name
+    return `${name}${written}`
+  }
+  // ③ 数字后缀读作版本：`kimi-k3-1` → `Kimi-K3 V1`。
+  if (/^\d+$/u.test(token)) {
+    const version = `${name} V${token}`
+    return lowered.endsWith(`v${token}`) ? name : version
+  }
+  return lowered.endsWith(`-${token}`) ? name : `${name}-${token}`
 }
 
 /**
@@ -369,7 +540,26 @@ export function buildMergedCatalog(roster, closedProviders) {
    * 「相同模型合成一个」。展示名是这些渠道自己声明「这是哪个模型」的唯一
    * 跨渠道口径，所以按「id 键相同 **或** 展示名键相同」做并查集归并。
    *
-   * 只在**名字**上做键，所以 `hy4-preview` 与 `hy4-preview-x` 仍是两条。
+   * ## 变体：名字键要带变体标记
+   *
+   * 光按「剥完装饰的展示名」做键会把**同名不同模型**并掉（用户 2026-12-17
+   * 报障：「同一模型名字可能有些变体没有覆盖到，导致变成一个了」）：
+   *
+   * ```text
+   * trae/DeepSeek-V4-Pro            ctx 200K · out 32K · 无思考档位
+   * trae/DeepSeek-V4-Pro-Official   ctx 1M   · out 64K · light/high/extra_high
+   * buddy/hy4-preview               ctx 1M
+   * buddy/hy4-preview-x             ctx 960K · 有 high 档
+   * buddy/kimi-k3-1                 ← 展示名就是 `Kimi-K3`
+   * ```
+   *
+   * 判别只认**字面**：id 键以名字键开头、且多出一段非空后缀 ⇒ 那段后缀是
+   * 真实变体（`-official` / `-x` / `-1` / `-sg`）。qoder 的 `gmodel` 与
+   * `GLM-5.3` 没有字面包含关系，仍按纯名字键归并 —— 那是同名的另一套 id，
+   * 不是变体。
+   *
+   * ⚠️ 变体 token 只参与**名字键**：id 键照旧全局唯一，`hy4-preview` 与
+   * `hy4-preview-x` 在 id 空间里本来就不同，无需额外处理。
    */
   const rows = []
   for (const row of Array.isArray(roster?.providers) ? roster.providers : []) {
@@ -380,9 +570,31 @@ export function buildMergedCatalog(roster, closedProviders) {
       const rawId = typeof model?.id === 'string' ? model.id.trim() : ''
       if (rawId === '') continue
       const idKey = canonicalModelKey(rawId)
-      const nameKey = canonicalNameKey(model?.name)
+      let nameKey = canonicalNameKey(model?.name)
       if (idKey === '' && nameKey === '') continue
-      rows.push({ provider, id: rawId, name: model?.name, idKey, nameKey })
+      /**
+       * 变体的两个来源：
+       * ① id 自带、名字没带（`DeepSeek-V4-Pro-Official`）；
+       * ② 名字自带、id 也带（`Deepseek-V4.1-Flash · SG` ↔ `...-sg`）。
+       * ② 的 nameKey 已经把 `SG` 算进去了，得先按名字的 ` · ` 前缀算基础键。
+       */
+      let variant = variantOf(rawId, idKey, nameKey)
+      if (variant.token === '') {
+        const byName = variantOfDisplayName(rawId, model?.name, idKey)
+        if (byName.token !== '') {
+          variant = byName
+          const baseName = stripMultiplierSuffix(String(model?.name ?? '')).split(/\s*·\s*/u)[0].trim()
+          const baseKey = canonicalNameKey(baseName)
+          if (baseKey !== '') nameKey = baseKey
+        }
+      }
+      rows.push({
+        provider, id: rawId, name: model?.name, idKey, nameKey,
+        variantToken: variant.token,
+        variantText: variant.text,
+        /** 变体感知的名字键：同展示名、不同变体 → 不同桶。 */
+        nameBucket: nameKey === '' ? '' : (variant.token === '' ? nameKey : `${nameKey}+${variant.token}`),
+      })
     }
   }
 
@@ -405,7 +617,9 @@ export function buildMergedCatalog(roster, closedProviders) {
   /** 键 → 首次出现的行号；两个键空间用前缀分开，避免同名 id/名字互相串。 */
   const firstOf = new Map()
   rows.forEach((row, index) => {
-    for (const [prefix, key] of [['id:', row.idKey], ['name:', row.nameKey]]) {
+    // 名字空间用变体感知的桶：`deepseek-v4-pro` 与 `deepseek-v4-pro+official`
+    // 落进两个桶，各并各的。
+    for (const [prefix, key] of [['id:', row.idKey], ['name:', row.nameBucket]]) {
       if (key === '') continue
       const bucket = `${prefix}${key}`
       if (firstOf.has(bucket)) union(index, firstOf.get(bucket))
@@ -422,7 +636,7 @@ export function buildMergedCatalog(roster, closedProviders) {
       groups.set(root, group)
     }
     if (row.idKey !== '' && !group.keys.includes(row.idKey)) group.keys.push(row.idKey)
-    group.members.push({ provider: row.provider, model: row.id })
+    group.members.push({ provider: row.provider, model: row.id, variantToken: row.variantToken })
     group.models.push({ provider: row.provider, id: row.id, name: row.name })
   })
 
@@ -444,8 +658,21 @@ export function buildMergedCatalog(roster, closedProviders) {
     }
     const counts = new Map()
     for (const member of group.members) {
+      /**
+       * 组键要带变体后缀，否则 `DeepSeek-V4-Pro` 与 `DeepSeek-V4-Pro-Official`
+       * 两组都算出 `deepseek-v4-pro`，后一组拿到 `merged:deepseek-v4-pro`
+       * 与前者撞 id，选择器里只剩一条（正是用户报的「变成一个了」）。
+       *
+       * 只有当 id 键**本身**还看不出变体时才补后缀：`DeepSeek-V4-Pro-Official`
+       * 的 id 键已经是 `deepseek-v4-pro-official`，再补一次就成
+       * `...-official-official`。
+       */
       const idKey = canonicalModelKey(member.model)
-      if (idKey !== '') counts.set(idKey, (counts.get(idKey) ?? 0) + 1)
+      if (idKey === '') continue
+      const token = member.variantToken === undefined ? '' : member.variantToken
+      const variant = token === '' || idKey.endsWith(`-${token}`) ? '' : `-${token}`
+      const key = `${idKey}${variant}`
+      counts.set(key, (counts.get(key) ?? 0) + 1)
     }
     const key = [...counts]
       .sort((a, b) => Number(nameKeys.has(b[0])) - Number(nameKeys.has(a[0]))
@@ -454,6 +681,7 @@ export function buildMergedCatalog(roster, closedProviders) {
       ?? group.keys[0]
       ?? [...nameKeys][0]
     if (key === undefined || key === '') continue
+    const token = variantTokenOf(key, group.members)
     const ids = group.members.map(member => `${member.provider}/${member.model}`)
     if (group.members.length === 1) {
       /**
@@ -473,13 +701,19 @@ export function buildMergedCatalog(roster, closedProviders) {
        * 挂着其中一家的 `x0.79` 就是报了个假价（用户 2026-11-18 要求
        * 「完全去掉系数影响」）。
        */
-      name: stripMultiplierSuffix(displayNameOf(group.models, key)),
+      name: variantName(stripMultiplierSuffix(displayNameOf(group.models, key)), group.members, key),
       canonicalKey: key,
       /** 候选渠道，顺序即默认优先级（下发时按额度健康度重排）。 */
-      merged: group.members.map(member => ({ provider: member.provider, model: member.model })),
+      merged: group.members.map(member => ({
+        provider: member.provider, model: member.model, variantToken: member.variantToken,
+      })),
       /** 面板/提示用：这条模型在几个渠道上有。 */
       laneCount: new Set(group.members.map(member => member.provider)).size,
       providerModelIds: ids,
+      /** 有变体标记的合并行：选择器里与主线分开，提示文案要能说清。 */
+      variant: token,
+      /** 与其同族的主线行：选择器提示「这条是同名的变体」用。 */
+      variantBase: token === '' ? '' : `${MERGED_PREFIX}${groupIdOf(key, token)}`,
     })
   }
   entries.sort((a, b) => a.canonicalKey.localeCompare(b.canonicalKey))

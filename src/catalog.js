@@ -149,6 +149,15 @@ export function decorateMergedEntries(entries, channelRows, laneHealth, stickyTu
       channel: 'merged',
       merged: entry.merged,
       laneCount: entry.laneCount,
+      /**
+       * 变体标记（`official` / `x` / `1`）与同族主线的 id。
+       *
+       * 选择器靠它把「同名但不同变体」的条目区分开：`DeepSeek-V4-Pro` 与
+       * `DeepSeek-V4-Pro-Official` 是两个模型（上下文 200K vs 1M、思考档位
+       * 有无），名字又只差一个后缀，没有这层信息就只能靠猜。
+       */
+      variant: entry.variant ?? '',
+      variantBase: entry.variantBase ?? '',
       laneHealth: Object.fromEntries((entry.merged ?? []).map(lane => [`${lane.provider}/${lane.model}`, health.get(`${lane.provider}/${lane.model}`) ?? { freeAccounts: 1, limitedAccounts: 0, hasAccount: true }])),
       stickyTurns,
       vision,
