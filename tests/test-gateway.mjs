@@ -180,6 +180,17 @@ await assert.rejects(
   error => error.statusCode === 503 && error.code === 'attachments_unavailable',
 )
 
+// 图片数量上限：50 张通过，51 张拒绝
+const imageBlocks = count => Array.from({ length: count }, () => ({ type: 'image', attachment: { url: PNG } }))
+const fiftyImages = [{ role: 'user', content: imageBlocks(50) }]
+await resolveImageBlocks(fiftyImages, bridgeStub)
+assert.equal(fiftyImages[0].content.filter(block => block.type === 'image').length, 50)
+assert.ok(fiftyImages[0].content.every(block => block.attachment.attachmentId.startsWith('sha256:')))
+await assert.rejects(
+  () => resolveImageBlocks([{ role: 'user', content: imageBlocks(51) }], bridgeStub),
+  error => error.statusCode === 400 && error.code === 'too_many_images' && error.message.includes('51 images'),
+)
+
 // responses non-streaming + streaming
 r = await req('POST', '/g/ofm-a/v1/responses', auth, { model: 'merged:a', input: 'hi' })
 assert.equal(r.status, 200)

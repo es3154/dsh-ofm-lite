@@ -98,7 +98,7 @@ export function parseAnthropicBody(body, codec, suffix, groupId) {
 // 明确拒绝而不是网关代抓 —— 那是真实的 SSRF 面（与渠道包 8326 网关同一决定）。
 const IMAGE_MEDIA = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024
-const MAX_IMAGES_PER_MESSAGE = 20
+const MAX_IMAGES_PER_MESSAGE = 50
 const DATA_URL = /^data:([^;,]+)(;[^,]*)?,(.*)$/s
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
 
